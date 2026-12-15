@@ -7,10 +7,10 @@ PACE 구성 요소 중 이 저장소에 들어 있는 것은 다음과 같습니
 |---|---|---|
 | 브리지 훅 | `net/bridge/br_pace.c`, `br_if.c`, `br_input.c`, `br_private.h`, `Makefile` | 포트 추가/삭제, 패킷 수신 시 PACE Driver 호출 |
 | PACE Driver | `net/bridge/pace/pace_driver.c` | rate 할당 스케줄러 + `/proc/oslab` 인터페이스 (`pace.ko`) |
-| Priority Mapper | `tools/pace/priority_mapper.py` | `image_size` 순위로 weight, 요구 속도로 min/max를 `/proc/oslab`에 기록 |
+| Priority Mapper | `tools/pace/priority_mapper.py` | `image_size` 순위로 weight, `bandwidth`·`latency`로 min/max를 `/proc/oslab`에 기록 |
 | 실험 스크립트 | `tools/pace/pace_event.sh` | Pod 생성 시 netperf 시작, 처리량(vnstat)과 CPU(mpstat) 수집 |
 
-수정된 kubelet(관리 대상 Pod의 이미지 크기를 `/proc/oslab/vif<N>/image_size`에 기록)은 [kuber-orin](https://github.com/hyunjinis/kuber-orin)에 있습니다.
+수정된 kubelet(관리 대상 Pod의 이미지 크기와 annotation `pace/bandwidth`, `pace/latency`를 `/proc/oslab/vif<N>/`에 기록)은 [kuber-orin](https://github.com/hyunjinis/kuber-orin)에 있습니다.
 
 ## 어떤 Pod에 vif가 생기나
 
@@ -36,6 +36,8 @@ pace.ko를 로드하면 이미 `cni0`에 붙어 있는 포트에도 vif가 만�
 /proc/oslab/vif<N>/
   ifname            r   호스트 쪽 인터페이스 이름 (예: veth1a2b3c4d)
   image_size        rw  컨테이너 이미지 크기 (bytes, kubelet이 기록)
+  bandwidth         rw  목표 대역폭 (Mbps, kubelet이 annotation pace/bandwidth에서 기록, 0 = 미설정)
+  latency           rw  목표 지연시간 (ms, kubelet이 annotation pace/latency에서 기록, 0 = 미설정)
   weight            rw  가중치 (기본 1)
   min_rate          rw  최소 속도, MAX_RATE 대비 1/1000 (0 = 미설정)
   max_rate          rw  최대 속도, MAX_RATE 대비 1/1000 (0 = 미설정)
@@ -144,14 +146,29 @@ sudo rmmod pace
 
 ### 4. Priority Mapper 실행
 
-인자는 `image_size=요구 속도(Mbps)`입니다. 예 (config1):
-
 ```bash
-sudo python3 tools/pace/priority_mapper.py <c1 image_size>=300 <c2 image_size>=200 <c3 image_size>=100
+sudo python3 tools/pace/priority_mapper.py
 ```
 
-- weight: 인자로 준 image_size의 크기 순위 (가장 큰 이미지가 가장 높음)
-- min: 요구 속도를 링크 용량(`MAX_RATE`) 대비 1/1000 단위로 바꾼 값. 요구 속도의 합이 링크 용량을 넘으면 비례해서 줄입니다.
+Pod의 목표 대역폭과 지연시간은 Pod annotation으로 적습니다. kubelet이 이 값을 vif의 `bandwidth`, `latency`에 쓰고, Priority Mapper는 실행 인자 없이 `/proc/oslab`만 읽습니다.
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: c1
+  annotations:
+    pace/bandwidth: "300M"
+    pace/latency: "150ms"
+spec:
+  containers:
+  - name: c1
+    image: <c1 image>
+```
+
+- weight: 지금 있는 vif들의 `image_size` 순위 (가장 큰 이미지가 가장 높음, `image_size`가 0인 vif는 1)
+- 목표 속도: `bandwidth`와, `latency`를 논문 Eq. 2로 바꾼 Rmin 중 큰 값
+- min: 목표 속도를 링크 용량(`MAX_RATE`) 대비 1/1000 단위로 바꾼 값. 지금 있는 vif들의 목표 속도 합이 링크 용량을 넘으면 비례해서 줄입니다.
 - 0.1초마다 vif의 rx_bytes가 `ACTIVE_BYTES` 이상 늘었을 때만 min을 적용하고, max는 1000에서 다른 전송 중인 vif의 min 합을 뺀 값입니다.
 
 ## image_size 동작 확인

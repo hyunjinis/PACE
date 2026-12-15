@@ -42,6 +42,8 @@ struct pace_vif {
 	struct sk_buff_head queue;
 	atomic64_t queue_bytes;
 	u64 image_size;
+	unsigned int bandwidth;
+	unsigned int latency;
 };
 
 struct rate_allocator {
@@ -264,6 +266,10 @@ static ssize_t vif_read(struct file *file, char __user *buf,
 		value = max_t(s64, atomic64_read(&vif->remaining_rate), 0);
 	else if (!strcmp(filename, "used_rate"))
 		value = atomic64_read(&vif->used_rate);
+	else if (!strcmp(filename, "bandwidth"))
+		value = vif->bandwidth;
+	else if (!strcmp(filename, "latency"))
+		value = vif->latency;
 	else
 		value = vif->image_size;
 	spin_unlock_bh(&CA->active_vif_list_lock);
@@ -305,6 +311,10 @@ static ssize_t vif_write(struct file *file, const char __user *user_buffer,
 		vif->image_size = value;
 	} else if (!strcmp(filename, "used_rate")) {
 		atomic64_set(&vif->used_rate, value);
+	} else if (!strcmp(filename, "bandwidth")) {
+		vif->bandwidth = value;
+	} else if (!strcmp(filename, "latency")) {
+		vif->latency = value;
 	}
 	spin_unlock_bh(&CA->active_vif_list_lock);
 
@@ -356,6 +366,8 @@ static void new_vif(struct net_bridge_port *p)
 	} files[] = {
 		{ "ifname",		0444 },
 		{ "image_size",		0666 },
+		{ "bandwidth",		0666 },
+		{ "latency",		0666 },
 		{ "weight",		0666 },
 		{ "min_rate",		0666 },
 		{ "max_rate",		0666 },
