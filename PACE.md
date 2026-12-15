@@ -7,9 +7,10 @@ PACE 구성 요소 중 이 저장소에 들어 있는 것은 다음과 같습니
 |---|---|---|
 | 브리지 훅 | `net/bridge/br_pace.c`, `br_if.c`, `br_input.c`, `br_private.h`, `Makefile` | 포트 추가/삭제, 패킷 수신 시 PACE Driver 호출 |
 | PACE Driver | `net/bridge/pace/pace_driver.c` | qCon credit 스케줄러 + `/proc/oslab` 인터페이스 (`pace.ko`) |
+| Priority Mapper | `tools/pace/priority_mapper.py` | `image_size` 순위로 weight, 요구 속도로 min/max를 `/proc/oslab`에 기록 |
+| 실험 스크립트 | `tools/pace/pace_event.sh` | Pod 생성 시 netperf 시작, 처리량(vnstat)과 CPU(mpstat) 수집 |
 
 수정된 kubelet(관리 대상 Pod의 이미지 크기를 `/proc/oslab/vif<N>/image_size`에 기록)은 [kuber-orin](https://github.com/hyunjinis/kuber-orin)에 있습니다.
-Priority Mapper(Python)는 이 저장소에 포함되어 있지 않습니다.
 
 ## 어떤 Pod에 vif가 생기나
 
@@ -49,9 +50,14 @@ pace.ko를 로드하면 이미 `cni0`에 붙어 있는 포트에도 vif가 만�
 
 | 이름 | 값 | 의미 |
 |---|---|---|
-| `MAX_CREDIT` | 11500000 | 주기당 credit (bytes). 측정한 링크 처리량보다 약간 낮게: 920 Mbit/s × 100 ms |
+| `MAX_CREDIT` | 10125000 | 주기당 credit (bytes). 810 Mbit/s × 100 ms |
 | `PERIOD_MS` | 100 | credit 재분배 주기 |
+| `SPLIT` | 5 | 한 주기 credit을 `PERIOD_MS / SPLIT`(20 ms)마다 나눠 지급 |
 | `CNI_BRIDGE` | cni0 | vif를 만들 컨테이너 브리지 이름 |
+
+모듈 파라미터 `busy_reclaim`(기본 0): 0이면 min/max가 설정된 vif가 지난 주기에 남긴 credit이 자기 몫의 절반 미만일 때 그 credit을 다음 주기로 넘기지 않고 버립니다.
+
+credit이 부족한 패킷은 vif별 큐(최대 `MAX_CREDIT` bytes)에 넣었다가 credit이 지급될 때 다시 보냅니다.
 
 10주기(1초)마다 dmesg에 `KNU: vif_id:.., weight:.., min:.., max:.., credit:.., extra:.., used:..`를 출력합니다.
 `credit`은 weight·min·max로 정한 한 주기 몫, `extra`는 그 주기에 실제로 받은 양과의 차이(idle vif에서 넘겨받으면 +, 넘겨주면 -), `used`는 최근 1초 동안 쓴 양입니다.
@@ -64,7 +70,7 @@ GitHub에서 두 번째 커밋을 열거나 `git diff HEAD~1 HEAD`로 원본과�
 | 파일 | 변경 |
 |---|---|
 | `net/bridge/br_private.h` | `net_bridge_port` 끝에 `vif` 포인터 추가, `br_pace_ops`와 `br_pace_pay()` 선언 |
-| `net/bridge/br_input.c` | `br_handle_frame_finish()`에서 `br_pace_pay()` 호출 (credit 부족 시 drop) |
+| `net/bridge/br_input.c` | `br_handle_frame_finish()`에서 `br_pace_pay()` 호출 (credit 부족 시 PACE Driver 큐로 넘김) |
 | `net/bridge/br_if.c` | `br_add_if()`/`del_nbp()`에서 포트 추가/삭제 훅 호출 |
 | `net/bridge/br_pace.c` | 새 파일. PACE Driver 등록/해제(`br_pace_register`/`br_pace_unregister`) |
 | `net/bridge/Makefile` | `br_pace.o` 추가, 헤더 패키지로 out-of-tree 빌드를 위한 include 경로 |
@@ -146,6 +152,18 @@ sudo rmmod pace
 ### 3. kubelet 교체
 
 [kuber-orin](https://github.com/hyunjinis/kuber-orin)에서 kubelet을 빌드해 교체합니다. 방법은 그 저장소의 `PACE.md`에 있습니다.
+
+### 4. Priority Mapper 실행
+
+인자는 `image_size=요구 속도(Mbps)`입니다. 예 (config1):
+
+```bash
+sudo python3 tools/pace/priority_mapper.py <c1 image_size>=300 <c2 image_size>=200 <c3 image_size>=100
+```
+
+- weight: 인자로 준 image_size의 크기 순위 (가장 큰 이미지가 가장 높음)
+- min: 요구 속도를 링크 용량(`MAX_CREDIT`) 대비 %로 바꾼 값. 요구 속도의 합이 링크 용량을 넘으면 비례해서 줄입니다.
+- 0.1초마다 vif의 rx_bytes가 `ACTIVE_BYTES` 이상 늘었을 때만 min을 적용하고, max는 100에서 다른 전송 중인 vif의 min 합을 뺀 값입니다.
 
 ## image_size 동작 확인
 

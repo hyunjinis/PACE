@@ -16,8 +16,10 @@
 
 #include "../br_private.h"
 
-#define MAX_CREDIT	11500000ULL
+#define MAX_CREDIT	10125000ULL
 #define PERIOD_MS	100
+#define SPLIT		5
+#define PACE_MARK	0x50414345
 #define CNI_BRIDGE	"cni0"
 
 struct pace_vif {
@@ -32,10 +34,13 @@ struct pace_vif {
 	unsigned int weight;
 	unsigned int min_credit;
 	unsigned int max_credit;
-	u64 remaining_credit;
+	atomic64_t remaining_credit;
 	u64 share_credit;
 	u64 alloc_credit;
-	unsigned int used_credit;
+	s64 tick_credit;
+	atomic64_t used_credit;
+	struct sk_buff_head queue;
+	atomic64_t queue_bytes;
 	u64 image_size;
 };
 
@@ -52,9 +57,27 @@ static struct credit_allocator *CA = &ca;
 static LIST_HEAD(active_vif_list);
 static int vif_cnt = 1;
 static unsigned long counter;
+static unsigned long tick;
 static bool stopping;
+static bool busy_reclaim;
+module_param(busy_reclaim, bool, 0644);
 
 static struct proc_dir_entry *proc_root_dir;
+
+static void drain_queue(struct pace_vif *vif)
+{
+	struct sk_buff *skb;
+
+	while ((skb = skb_peek(&vif->queue)) &&
+	       atomic64_read(&vif->remaining_credit) >= skb->len) {
+		skb = skb_dequeue(&vif->queue);
+		atomic64_sub(skb->len, &vif->remaining_credit);
+		atomic64_add(skb->len, &vif->used_credit);
+		atomic64_sub(skb->len, &vif->queue_bytes);
+		skb->mark = PACE_MARK;
+		netif_rx(skb);
+	}
+}
 
 static void credit_accounting(struct timer_list *timer)
 {
@@ -64,9 +87,13 @@ static void credit_accounting(struct timer_list *timer)
 	s64 credit_total, credit_left = 0;
 	s64 share_total = MAX_CREDIT;
 	u64 share_weight, share;
+	u64 remaining_credit;
+	s64 old_credit, delta;
 	bool seen = false, bound;
 
 	spin_lock(&CA->active_vif_list_lock);
+	if (tick++ % SPLIT)
+		goto pay;
 	counter++;
 
 	total = CA->total_weight;
@@ -79,14 +106,17 @@ static void credit_accounting(struct timer_list *timer)
 
 	list_for_each_entry_safe(temp_vif, next_vif, &active_vif_list, vif_list) {
 		if (counter % 10 == 0)
-			temp_vif->used_credit = 0;
+			atomic64_set(&temp_vif->used_credit, 0);
+
+		old_credit = atomic64_read(&temp_vif->remaining_credit);
+		remaining_credit = old_credit > 0 ? old_credit : 0;
 
 		if (total > 0 && credit_total > 0)
 			credit_fair = div64_u64((u64)credit_total * temp_vif->weight +
 						(total - 1), total);
 		else
 			credit_fair = 0;
-		temp_vif->remaining_credit += credit_fair;
+		remaining_credit += credit_fair;
 		temp_vif->alloc_credit = credit_fair;
 		weight_left = weight_left > temp_vif->weight ?
 			      weight_left - temp_vif->weight : 0;
@@ -113,83 +143,100 @@ static void credit_accounting(struct timer_list *timer)
 		}
 		temp_vif->share_credit = share;
 
+		if (!busy_reclaim && (temp_vif->min_credit || temp_vif->max_credit) &&
+		    (remaining_credit - credit_fair) * 2 < share)
+			remaining_credit = credit_fair;
+
 		if (!temp_vif->min_credit && !temp_vif->max_credit) {
-			if (temp_vif->remaining_credit - credit_fair >= share) {
-				temp_vif->remaining_credit -= credit_fair;
+			if (remaining_credit - credit_fair >= share) {
+				remaining_credit -= credit_fair;
 				temp_vif->alloc_credit = 0;
-				if (temp_vif->remaining_credit > MAX_CREDIT)
-					temp_vif->remaining_credit = MAX_CREDIT;
+				if (remaining_credit > MAX_CREDIT)
+					remaining_credit = MAX_CREDIT;
 				total = total > temp_vif->weight ? total - temp_vif->weight : 0;
 				if (seen)
 					list_move(&temp_vif->vif_list, &active_vif_list);
 				if (CA->num_vif == 1)
-					temp_vif->remaining_credit = MAX_CREDIT;
+					remaining_credit = MAX_CREDIT;
 			} else {
 				seen = true;
 			}
 		}
 
 		if (temp_vif->min_credit &&
-		    temp_vif->remaining_credit < min_credit_calc) {
-			credit_total -= min_credit_calc - temp_vif->remaining_credit;
+		    remaining_credit < min_credit_calc) {
+			credit_total -= min_credit_calc - remaining_credit;
 			credit_total -= credit_fair;
-			temp_vif->alloc_credit += min_credit_calc - temp_vif->remaining_credit;
-			temp_vif->remaining_credit = min_credit_calc;
+			temp_vif->alloc_credit += min_credit_calc - remaining_credit;
+			remaining_credit = min_credit_calc;
 			total = total > temp_vif->weight ? total - temp_vif->weight : 0;
 			list_move(&temp_vif->vif_list, &active_vif_list);
-			continue;
-		}
-
-		if (temp_vif->max_credit &&
-		    temp_vif->remaining_credit > max_credit_calc) {
-			credit_total += temp_vif->remaining_credit - max_credit_calc;
+		} else if (temp_vif->max_credit &&
+		    remaining_credit > max_credit_calc) {
+			credit_total += remaining_credit - max_credit_calc;
 			credit_total -= credit_fair;
 			temp_vif->alloc_credit -= min(temp_vif->alloc_credit,
-						      temp_vif->remaining_credit - max_credit_calc);
-			temp_vif->remaining_credit = max_credit_calc;
+						      remaining_credit - max_credit_calc);
+			remaining_credit = max_credit_calc;
 			total = total > temp_vif->weight ? total - temp_vif->weight : 0;
 			list_move(&temp_vif->vif_list, &active_vif_list);
 		}
+
+		delta = (s64)remaining_credit - old_credit;
+		temp_vif->tick_credit = delta > 0 ? div_s64(delta, SPLIT) : 0;
+		atomic64_add(delta - temp_vif->tick_credit * SPLIT, &temp_vif->remaining_credit);
 	}
 
 	CA->credit_balance = credit_left < MAX_CREDIT ? credit_left : MAX_CREDIT;
 
 	if (counter % 10 == 9) {
 		list_for_each_entry(temp_vif, &active_vif_list, vif_list)
-			pr_info("KNU: vif_id:%d, weight:%u, min:%u, max:%u, credit:%llu, extra:%lld, used:%u\n",
+			pr_info("KNU: vif_id:%d, weight:%u, min:%u, max:%u, credit:%llu, extra:%lld, used:%lld\n",
 				temp_vif->id, temp_vif->weight, temp_vif->min_credit,
 				temp_vif->max_credit, temp_vif->share_credit,
 				(s64)(temp_vif->alloc_credit - temp_vif->share_credit),
-				temp_vif->used_credit);
+				atomic64_read(&temp_vif->used_credit));
 		pr_info("KNU: credit_total:%lld, balance:%llu\n",
 			credit_total, CA->credit_balance);
+	}
+pay:
+	list_for_each_entry(temp_vif, &active_vif_list, vif_list) {
+		atomic64_add(temp_vif->tick_credit, &temp_vif->remaining_credit);
+		drain_queue(temp_vif);
 	}
 out:
 	spin_unlock(&CA->active_vif_list_lock);
 	if (!READ_ONCE(stopping))
-		mod_timer(&CA->account_timer, jiffies + msecs_to_jiffies(PERIOD_MS));
+		mod_timer(&CA->account_timer, CA->account_timer.expires + msecs_to_jiffies(PERIOD_MS / SPLIT));
 }
 
 static bool pay_credit(struct net_bridge_port *p, struct sk_buff *skb)
 {
 	struct pace_vif *vif = READ_ONCE(p->vif);
-	bool ok = true;
+
+	if (skb->mark == PACE_MARK) {
+		skb->mark = 0;
+		return true;
+	}
 
 	if (!vif)
 		return true;
 
-	spin_lock_bh(&CA->active_vif_list_lock);
-	if (CA->num_vif == 1)
-		ok = true;
-	else if (vif->remaining_credit < skb->len)
-		ok = false;
-	else {
-		vif->remaining_credit -= skb->len;
-		vif->used_credit += skb->len;
+	if (skb_queue_empty(&vif->queue)) {
+		if (READ_ONCE(CA->num_vif) == 1)
+			return true;
+		if (atomic64_sub_return(skb->len, &vif->remaining_credit) >= 0) {
+			atomic64_add(skb->len, &vif->used_credit);
+			return true;
+		}
+		atomic64_add(skb->len, &vif->remaining_credit);
 	}
-	spin_unlock_bh(&CA->active_vif_list_lock);
 
-	return ok;
+	if (atomic64_read(&vif->queue_bytes) + skb->len > MAX_CREDIT)
+		return false;
+	atomic64_add(skb->len, &vif->queue_bytes);
+	skb_queue_tail(&vif->queue, skb_get(skb));
+	return false;
 }
 
 static ssize_t vif_read(struct file *file, char __user *buf,
@@ -214,9 +261,9 @@ static ssize_t vif_read(struct file *file, char __user *buf,
 	else if (!strcmp(filename, "weight"))
 		value = vif->weight;
 	else if (!strcmp(filename, "remaining_credit"))
-		value = vif->remaining_credit;
+		value = max_t(s64, atomic64_read(&vif->remaining_credit), 0);
 	else if (!strcmp(filename, "used_credit"))
-		value = vif->used_credit;
+		value = atomic64_read(&vif->used_credit);
 	else
 		value = vif->image_size;
 	spin_unlock_bh(&CA->active_vif_list_lock);
@@ -257,7 +304,7 @@ static ssize_t vif_write(struct file *file, const char __user *user_buffer,
 	} else if (!strcmp(filename, "image_size")) {
 		vif->image_size = value;
 	} else if (!strcmp(filename, "used_credit")) {
-		vif->used_credit = value;
+		atomic64_set(&vif->used_credit, value);
 	}
 	spin_unlock_bh(&CA->active_vif_list_lock);
 
@@ -270,6 +317,14 @@ static const struct proc_ops vif_opt = {
 	.proc_write	= vif_write,
 	.proc_lseek	= default_llseek,
 };
+
+static void free_vif(struct rcu_head *head)
+{
+	struct pace_vif *vif = container_of(head, struct pace_vif, rcu);
+
+	skb_queue_purge(&vif->queue);
+	kfree(vif);
+}
 
 static void del_vif(struct net_bridge_port *p)
 {
@@ -290,7 +345,7 @@ static void del_vif(struct net_bridge_port *p)
 	CA->num_vif--;
 	spin_unlock_bh(&CA->active_vif_list_lock);
 
-	kfree_rcu(vif, rcu);
+	call_rcu(&vif->rcu, free_vif);
 }
 
 static void new_vif(struct net_bridge_port *p)
@@ -322,6 +377,7 @@ static void new_vif(struct net_bridge_port *p)
 	vif->p = p;
 	vif->id = vif_cnt++;
 	vif->weight = 1;
+	skb_queue_head_init(&vif->queue);
 	snprintf(vif->name, sizeof(vif->name), "vif%d", vif->id);
 	strscpy(vif->ifname, p->dev->name, sizeof(vif->ifname));
 
@@ -374,9 +430,9 @@ static int __init vif_init(void)
 		return err;
 	}
 
-	mod_timer(&CA->account_timer, jiffies + msecs_to_jiffies(PERIOD_MS));
-	pr_info("credit allocator init (bridge %s, MAX_CREDIT %llu, period %d ms)\n",
-		CNI_BRIDGE, MAX_CREDIT, PERIOD_MS);
+	mod_timer(&CA->account_timer, jiffies + msecs_to_jiffies(PERIOD_MS / SPLIT));
+	pr_info("credit allocator init (bridge %s, MAX_CREDIT %llu, period %d ms, split %d)\n",
+		CNI_BRIDGE, MAX_CREDIT, PERIOD_MS, SPLIT);
 	return 0;
 }
 
