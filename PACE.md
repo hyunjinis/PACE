@@ -37,8 +37,8 @@ pace.ko를 로드하면 이미 `cni0`에 붙어 있는 포트에도 vif가 만�
   ifname            r   호스트 쪽 인터페이스 이름 (예: veth1a2b3c4d)
   image_size        rw  컨테이너 이미지 크기 (bytes, kubelet이 기록)
   weight            rw  가중치 (기본 1)
-  min_credit        rw  최소 속도, MAX_CREDIT 대비 1/1000 (0 = 미설정)
-  max_credit        rw  최대 속도, MAX_CREDIT 대비 1/1000 (0 = 미설정)
+  min_rate          rw  최소 속도, MAX_CREDIT 대비 1/1000 (0 = 미설정)
+  max_rate          rw  최대 속도, MAX_CREDIT 대비 1/1000 (0 = 미설정)
   remaining_credit  r
   used_credit       rw
 ```
