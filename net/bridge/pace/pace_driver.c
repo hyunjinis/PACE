@@ -32,8 +32,8 @@ struct pace_vif {
 	struct proc_dir_entry *dir;
 
 	unsigned int weight;
-	unsigned int min_credit;
-	unsigned int max_credit;
+	unsigned int min_rate;
+	unsigned int max_rate;
 	atomic64_t remaining_credit;
 	u64 share_credit;
 	u64 alloc_credit;
@@ -83,7 +83,7 @@ static void credit_accounting(struct timer_list *timer)
 {
 	struct pace_vif *temp_vif, *next_vif;
 	u64 total, weight_left, credit_fair;
-	u64 min_credit_calc, max_credit_calc;
+	u64 min_rate_calc, max_rate_calc;
 	s64 credit_total, credit_left = 0;
 	s64 share_total = MAX_CREDIT;
 	u64 share_weight, share;
@@ -126,14 +126,14 @@ static void credit_accounting(struct timer_list *timer)
 					  (share_weight - 1), share_weight);
 		else
 			share = 0;
-		min_credit_calc = (MAX_CREDIT / 1000) * temp_vif->min_credit;
-		max_credit_calc = (MAX_CREDIT / 1000) * temp_vif->max_credit;
+		min_rate_calc = (MAX_CREDIT / 1000) * temp_vif->min_rate;
+		max_rate_calc = (MAX_CREDIT / 1000) * temp_vif->max_rate;
 		bound = false;
-		if (temp_vif->min_credit && share < min_credit_calc) {
-			share = min_credit_calc;
+		if (temp_vif->min_rate && share < min_rate_calc) {
+			share = min_rate_calc;
 			bound = true;
-		} else if (temp_vif->max_credit && share > max_credit_calc) {
-			share = max_credit_calc;
+		} else if (temp_vif->max_rate && share > max_rate_calc) {
+			share = max_rate_calc;
 			bound = true;
 		}
 		if (bound) {
@@ -143,11 +143,11 @@ static void credit_accounting(struct timer_list *timer)
 		}
 		temp_vif->share_credit = share;
 
-		if (!busy_reclaim && (temp_vif->min_credit || temp_vif->max_credit) &&
+		if (!busy_reclaim && (temp_vif->min_rate || temp_vif->max_rate) &&
 		    (remaining_credit - credit_fair) * 2 < share)
 			remaining_credit = credit_fair;
 
-		if (!temp_vif->min_credit && !temp_vif->max_credit) {
+		if (!temp_vif->min_rate && !temp_vif->max_rate) {
 			if (remaining_credit - credit_fair >= share) {
 				remaining_credit -= credit_fair;
 				temp_vif->alloc_credit = 0;
@@ -163,21 +163,21 @@ static void credit_accounting(struct timer_list *timer)
 			}
 		}
 
-		if (temp_vif->min_credit &&
-		    remaining_credit < min_credit_calc) {
-			credit_total -= min_credit_calc - remaining_credit;
+		if (temp_vif->min_rate &&
+		    remaining_credit < min_rate_calc) {
+			credit_total -= min_rate_calc - remaining_credit;
 			credit_total -= credit_fair;
-			temp_vif->alloc_credit += min_credit_calc - remaining_credit;
-			remaining_credit = min_credit_calc;
+			temp_vif->alloc_credit += min_rate_calc - remaining_credit;
+			remaining_credit = min_rate_calc;
 			total = total > temp_vif->weight ? total - temp_vif->weight : 0;
 			list_move(&temp_vif->vif_list, &active_vif_list);
-		} else if (temp_vif->max_credit &&
-		    remaining_credit > max_credit_calc) {
-			credit_total += remaining_credit - max_credit_calc;
+		} else if (temp_vif->max_rate &&
+		    remaining_credit > max_rate_calc) {
+			credit_total += remaining_credit - max_rate_calc;
 			credit_total -= credit_fair;
 			temp_vif->alloc_credit -= min(temp_vif->alloc_credit,
-						      remaining_credit - max_credit_calc);
-			remaining_credit = max_credit_calc;
+						      remaining_credit - max_rate_calc);
+			remaining_credit = max_rate_calc;
 			total = total > temp_vif->weight ? total - temp_vif->weight : 0;
 			list_move(&temp_vif->vif_list, &active_vif_list);
 		}
@@ -192,8 +192,8 @@ static void credit_accounting(struct timer_list *timer)
 	if (counter % 10 == 9) {
 		list_for_each_entry(temp_vif, &active_vif_list, vif_list)
 			pr_info("KNU: vif_id:%d, weight:%u, min:%u, max:%u, credit:%llu, extra:%lld, used:%lld\n",
-				temp_vif->id, temp_vif->weight, temp_vif->min_credit,
-				temp_vif->max_credit, temp_vif->share_credit,
+				temp_vif->id, temp_vif->weight, temp_vif->min_rate,
+				temp_vif->max_rate, temp_vif->share_credit,
 				(s64)(temp_vif->alloc_credit - temp_vif->share_credit),
 				atomic64_read(&temp_vif->used_credit));
 		pr_info("KNU: credit_total:%lld, balance:%llu\n",
@@ -254,10 +254,10 @@ static ssize_t vif_read(struct file *file, char __user *buf,
 	}
 
 	spin_lock_bh(&CA->active_vif_list_lock);
-	if (!strcmp(filename, "min_credit"))
-		value = vif->min_credit;
-	else if (!strcmp(filename, "max_credit"))
-		value = vif->max_credit;
+	if (!strcmp(filename, "min_rate"))
+		value = vif->min_rate;
+	else if (!strcmp(filename, "max_rate"))
+		value = vif->max_rate;
 	else if (!strcmp(filename, "weight"))
 		value = vif->weight;
 	else if (!strcmp(filename, "remaining_credit"))
@@ -287,17 +287,17 @@ static ssize_t vif_write(struct file *file, const char __user *user_buffer,
 	if (err)
 		return err;
 
-	if ((!strcmp(filename, "min_credit") || !strcmp(filename, "max_credit")) &&
+	if ((!strcmp(filename, "min_rate") || !strcmp(filename, "max_rate")) &&
 	    value > 1000)
 		return -ERANGE;
 	if (strcmp(filename, "image_size") && value > UINT_MAX)
 		return -ERANGE;
 
 	spin_lock_bh(&CA->active_vif_list_lock);
-	if (!strcmp(filename, "min_credit")) {
-		vif->min_credit = value;
-	} else if (!strcmp(filename, "max_credit")) {
-		vif->max_credit = value;
+	if (!strcmp(filename, "min_rate")) {
+		vif->min_rate = value;
+	} else if (!strcmp(filename, "max_rate")) {
+		vif->max_rate = value;
 	} else if (!strcmp(filename, "weight")) {
 		CA->total_weight = CA->total_weight - vif->weight + (unsigned int)value;
 		vif->weight = value;
@@ -357,8 +357,8 @@ static void new_vif(struct net_bridge_port *p)
 		{ "ifname",		0444 },
 		{ "image_size",		0666 },
 		{ "weight",		0666 },
-		{ "min_credit",		0666 },
-		{ "max_credit",		0666 },
+		{ "min_rate",		0666 },
+		{ "max_rate",		0666 },
 		{ "remaining_credit",	0444 },
 		{ "used_credit",	0666 },
 	};

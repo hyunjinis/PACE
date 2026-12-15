@@ -43,8 +43,8 @@ while True:
             total = sum(min_rate.values())
             for vif, size in sizes.items():
                 max_rate = 1000 - (total - min_rate[vif]) if total else 0
-                write(f"{ROOT}/{vif}/min_credit", min_rate[vif])
-                write(f"{ROOT}/{vif}/max_credit", max_rate)
+                write(f"{ROOT}/{vif}/min_rate", min_rate[vif])
+                write(f"{ROOT}/{vif}/max_rate", max_rate)
                 write(f"{ROOT}/{vif}/weight", (ranks.index(size) + 1 if size in ranks else 1))
                 print(datetime.now().strftime("%H:%M:%S.%f")[:-3], vif, size, (ranks.index(size) + 1 if size in ranks else 1), min_rate[vif], max_rate, flush=True)
             last = (sizes, active)
