@@ -9,11 +9,8 @@ PERIOD_MS = 100
 LINK = MAX_CREDIT * 8 / PERIOD_MS / 1000
 ACTIVE_BYTES = 12500
 targets = {int(size): int(rate) for size, rate in (arg.split("=") for arg in sys.argv[1:])}
-total = max(LINK, sum(targets.values()))
+total = LINK
 mins = {size: int(rate * 1000 / total) for size, rate in targets.items()}
-if total > LINK:
-    for size in sorted(targets, key=lambda size: targets[size] * 1000 / total - mins[size], reverse=True)[:1000 - sum(mins.values())]:
-        mins[size] += 1
 print(f"LINK {LINK:.0f} Mbps", {size: (targets[size], mins[size], mins[size] * LINK / 1000) for size in sorted(mins, reverse=True)}, flush=True)
 
 
