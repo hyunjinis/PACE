@@ -4,9 +4,9 @@ import time
 from datetime import datetime
 
 ROOT = "/proc/oslab"
-MAX_CREDIT = 10125000
+MAX_RATE = 10125000
 PERIOD_MS = 100
-LINK = MAX_CREDIT * 8 / PERIOD_MS / 1000
+LINK = MAX_RATE * 8 / PERIOD_MS / 1000
 ACTIVE_BYTES = 12500
 targets = {int(size): int(rate) for size, rate in (arg.split("=") for arg in sys.argv[1:])}
 total = LINK

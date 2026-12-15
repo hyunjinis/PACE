@@ -6,7 +6,7 @@ PACE 구성 요소 중 이 저장소에 들어 있는 것은 다음과 같습니
 | 구성 요소 | 위치 | 설명 |
 |---|---|---|
 | 브리지 훅 | `net/bridge/br_pace.c`, `br_if.c`, `br_input.c`, `br_private.h`, `Makefile` | 포트 추가/삭제, 패킷 수신 시 PACE Driver 호출 |
-| PACE Driver | `net/bridge/pace/pace_driver.c` | qCon credit 스케줄러 + `/proc/oslab` 인터페이스 (`pace.ko`) |
+| PACE Driver | `net/bridge/pace/pace_driver.c` | rate 할당 스케줄러 + `/proc/oslab` 인터페이스 (`pace.ko`) |
 | Priority Mapper | `tools/pace/priority_mapper.py` | `image_size` 순위로 weight, 요구 속도로 min/max를 `/proc/oslab`에 기록 |
 | 실험 스크립트 | `tools/pace/pace_event.sh` | Pod 생성 시 netperf 시작, 처리량(vnstat)과 CPU(mpstat) 수집 |
 
@@ -37,10 +37,10 @@ pace.ko를 로드하면 이미 `cni0`에 붙어 있는 포트에도 vif가 만�
   ifname            r   호스트 쪽 인터페이스 이름 (예: veth1a2b3c4d)
   image_size        rw  컨테이너 이미지 크기 (bytes, kubelet이 기록)
   weight            rw  가중치 (기본 1)
-  min_rate          rw  최소 속도, MAX_CREDIT 대비 1/1000 (0 = 미설정)
-  max_rate          rw  최대 속도, MAX_CREDIT 대비 1/1000 (0 = 미설정)
-  remaining_credit  r
-  used_credit       rw
+  min_rate          rw  최소 속도, MAX_RATE 대비 1/1000 (0 = 미설정)
+  max_rate          rw  최대 속도, MAX_RATE 대비 1/1000 (0 = 미설정)
+  remaining_rate    r
+  used_rate         rw
 ```
 
 - vif 번호는 생성 순서대로 1부터 붙고, 모듈이 올라와 있는 동안 재사용되지 않습니다.
@@ -50,17 +50,17 @@ pace.ko를 로드하면 이미 `cni0`에 붙어 있는 포트에도 vif가 만�
 
 | 이름 | 값 | 의미 |
 |---|---|---|
-| `MAX_CREDIT` | 10125000 | 주기당 credit (bytes). 810 Mbit/s × 100 ms |
-| `PERIOD_MS` | 100 | credit 재분배 주기 |
-| `SPLIT` | 5 | 한 주기 credit을 `PERIOD_MS / SPLIT`(20 ms)마다 나눠 지급 |
+| `MAX_RATE` | 10125000 | 주기당 rate (bytes). 810 Mbit/s × 100 ms |
+| `PERIOD_MS` | 100 | rate 재분배 주기 |
+| `SPLIT` | 5 | 한 주기 rate를 `PERIOD_MS / SPLIT`(20 ms)마다 나눠 지급 |
 | `CNI_BRIDGE` | cni0 | vif를 만들 컨테이너 브리지 이름 |
 
-모듈 파라미터 `busy_reclaim`(기본 0): 0이면 min/max가 설정된 vif가 지난 주기에 남긴 credit이 자기 몫의 절반 미만일 때 그 credit을 다음 주기로 넘기지 않고 버립니다.
+모듈 파라미터 `busy_reclaim`(기본 0): 0이면 min/max가 설정된 vif가 지난 주기에 남긴 rate가 자기 몫의 절반 미만일 때 그 rate를 다음 주기로 넘기지 않고 버립니다.
 
-credit이 부족한 패킷은 vif별 큐(최대 `MAX_CREDIT` bytes)에 넣었다가 credit이 지급될 때 다시 보냅니다.
+rate가 부족한 패킷은 vif별 큐(최대 `MAX_RATE` bytes)에 넣었다가 rate가 지급될 때 다시 보냅니다.
 
-10주기(1초)마다 dmesg에 `KNU: vif_id:.., weight:.., min:.., max:.., credit:.., extra:.., used:..`를 출력합니다.
-`credit`은 weight·min·max로 정한 한 주기 몫, `extra`는 그 주기에 실제로 받은 양과의 차이(idle vif에서 넘겨받으면 +, 넘겨주면 -), `used`는 최근 1초 동안 쓴 양입니다.
+10주기(1초)마다 dmesg에 `KNU: vif_id:.., weight:.., min:.., max:.., rate:.., extra:.., used:..`를 출력합니다.
+`rate`는 weight·min·max로 정한 한 주기 몫, `extra`는 그 주기에 실제로 받은 양과의 차이(idle vif에서 넘겨받으면 +, 넘겨주면 -), `used`는 최근 1초 동안 쓴 양입니다.
 
 ## 원본 커널 대비 수정 파일
 
@@ -70,31 +70,20 @@ GitHub에서 두 번째 커밋을 열거나 `git diff HEAD~1 HEAD`로 원본과�
 | 파일 | 변경 |
 |---|---|
 | `net/bridge/br_private.h` | `net_bridge_port` 끝에 `vif` 포인터 추가, `br_pace_ops`와 `br_pace_pay()` 선언 |
-| `net/bridge/br_input.c` | `br_handle_frame_finish()`에서 `br_pace_pay()` 호출 (credit 부족 시 PACE Driver 큐로 넘김) |
+| `net/bridge/br_input.c` | `br_handle_frame_finish()`에서 `br_pace_pay()` 호출 (rate 부족 시 PACE Driver 큐로 넘김) |
 | `net/bridge/br_if.c` | `br_add_if()`/`del_nbp()`에서 포트 추가/삭제 훅 호출 |
 | `net/bridge/br_pace.c` | 새 파일. PACE Driver 등록/해제(`br_pace_register`/`br_pace_unregister`) |
 | `net/bridge/Makefile` | `br_pace.o` 추가, 헤더 패키지로 out-of-tree 빌드를 위한 include 경로 |
 | `net/bridge/pace/` | 새 디렉터리. PACE Driver(`pace.ko`) 소스와 Makefile |
 
-## 이전 rpi 구성(vif.c)과의 대응
+## 동작
 
-| 이전 (rpi) | 지금 (Orin) |
-|---|---|
-| `~/lkm/vif.c` → `vif.ko` | `net/bridge/pace/pace_driver.c` → `pace.ko` |
-| `credit_accounting()` (200 ms 타이머) | `credit_accounting()` (100 ms 타이머) |
-| `pay_credit()`, `new_vif()`, `del_vif()`, `vif_read()`, `vif_write()` | 같은 이름 |
-| `struct ancs_container` | `struct pace_vif` |
-| `fp_pay`, `fp_newvif`, `fp_delvif` 함수 포인터, `off_list` | `br_pace_register()`로 등록하는 `br_pace_ops` |
-| `MAX_CREDIT` (common.h) | `MAX_CREDIT` (`pace_driver.c`) |
-
-- credit 분배는 논문 Algorithm 1을 따릅니다: 매 주기 weight 비율로 나눈 몫을 더하고(Step 1), 지난 주기에 남긴 credit이 자기 몫 이상인 vif는 idle로 보고 그 주기 몫을 아직 방문하지 않은 vif들에게 넘기며(Step 2), min 보장(Step 3)과 max 제한(Step 4)을 적용합니다.
+- rate 분배는 논문 Algorithm 1을 따릅니다: 매 주기 weight 비율로 나눈 몫을 더하고(Step 1), 지난 주기에 남긴 rate가 자기 몫 이상인 vif는 idle로 보고 그 주기 몫을 아직 방문하지 않은 vif들에게 넘기며(Step 2), min 보장(Step 3)과 max 제한(Step 4)을 적용합니다.
 - vif가 하나뿐이면 제한하지 않습니다.
-- 이전처럼 커널(bridge.ko)은 한 번만 바꾸고, `pace.ko`를 `insmod`/`rmmod`로 올렸다 내렸다 하며 실험합니다.
-- vif.c 대비 고친 점
-  - `/proc` read에서 4바이트 버퍼에 `sprintf`하던 오버플로와 `fileread` 토글 문제를 고쳤습니다.
-  - vif 리스트와 credit 값은 spinlock으로, vif 해제는 RCU(`kfree_rcu`)로 보호합니다. rmmod 때 훅을 해제하고 남은 `kfree_rcu`가 끝날 때까지 기다립니다.
-  - 패킷마다 찍히던 printk를 없앴습니다. 상태 출력은 10주기마다 합니다.
-  - `pace_vif` 구조체는 `pace.ko` 안에만 있어서, 구조체를 바꿔도 bridge.ko를 다시 빌드할 필요가 없습니다.
+- 커널(bridge.ko)은 한 번만 바꾸고, `pace.ko`를 `insmod`/`rmmod`로 올렸다 내렸다 하며 실험합니다.
+- vif 리스트와 rate 값은 spinlock으로, vif 해제는 RCU(`kfree_rcu`)로 보호합니다. rmmod 때 훅을 해제하고 남은 `kfree_rcu`가 끝날 때까지 기다립니다.
+- 상태 출력은 10주기마다 합니다.
+- `pace_vif` 구조체는 `pace.ko` 안에만 있어서, 구조체를 바꿔도 bridge.ko를 다시 빌드할 필요가 없습니다.
 
 ## 빌드 및 설치 (Jetson에서)
 
@@ -162,7 +151,7 @@ sudo python3 tools/pace/priority_mapper.py <c1 image_size>=300 <c2 image_size>=2
 ```
 
 - weight: 인자로 준 image_size의 크기 순위 (가장 큰 이미지가 가장 높음)
-- min: 요구 속도를 링크 용량(`MAX_CREDIT`) 대비 1/1000 단위로 바꾼 값. 요구 속도의 합이 링크 용량을 넘는 경우는 아래처럼 스케줄러가 막으므로 비례해서 줄이지 않습니다.
+- min: 요구 속도를 링크 용량(`MAX_RATE`) 대비 1/1000 단위로 바꾼 값. 요구 속도의 합이 링크 용량을 넘는 경우는 아래처럼 스케줄러가 막으므로 비례해서 줄이지 않습니다.
 - 0.1초마다 vif의 rx_bytes가 `ACTIVE_BYTES` 이상 늘었을 때만 min을 적용하고, max는 1000에서 다른 전송 중인 vif의 min 합을 뺀 값입니다.
 
 ### 5. 요구 속도의 합이 링크 용량을 넘으면 Pending (pending 브랜치)
