@@ -157,48 +157,29 @@ sudo python3 tools/pace/priority_mapper.py <c1 image_size>=300 <c2 image_size>=2
 ### 5. 요구 속도의 합이 링크 용량을 넘으면 Pending (pending 브랜치)
 
 main 브랜치는 요구 속도의 합이 링크 용량을 넘으면 min을 비례해서 줄여 모두 실행합니다.
-이 브랜치는 Kubernetes extended resource로 노드의 대역폭을 등록해, 남은 대역폭보다 큰 요구 속도를 가진 Pod를 스케줄러가 Pending으로 둡니다.
-커널(bridge.ko, pace.ko)과 kubelet은 main과 같고, 다른 점은 Priority Mapper의 비례 축소를 없앤 것뿐입니다.
-
-워커 노드에 대역폭(Mbps, `MAX_CREDIT`과 같은 810)을 등록합니다.
+이 브랜치는 kube-scheduler가 Pod annotation `pace/bandwidth`, `pace/latency`로 목표 속도를 계산해, 노드의 링크 용량(노드 annotation `pace/bandwidth`)을 넘는 Pod를 Pending으로 둡니다.
+커널(bridge.ko, pace.ko)은 main과 같고, Priority Mapper는 비례 축소만 없앴습니다.
+kube-scheduler 플러그인(`PaceBandwidth`)과 설치 방법은 [kuber-orin](https://github.com/hyunjinis/kuber-orin)의 pending 브랜치 `PACE.md`에 있습니다.
 
 ```bash
-kubectl patch node <worker> --subresource=status --type=json -p '[{"op":"add","path":"/status/capacity/oslab.knu~1bandwidth","value":"810"}]'
-kubectl get node <worker> -o jsonpath='{.status.allocatable}'
+kubectl annotate node <worker> pace/bandwidth=810M
 ```
-
-Pod마다 Priority Mapper에 준 것과 같은 요구 속도를 적습니다. extended resource는 requests와 limits가 같아야 합니다.
 
 ```yaml
 apiVersion: v1
 kind: Pod
 metadata:
   name: c1
+  annotations:
+    pace/bandwidth: "600M"
 spec:
   containers:
   - name: c1
     image: <c1 image>
-    resources:
-      requests:
-        oslab.knu/bandwidth: "600"
-      limits:
-        oslab.knu/bandwidth: "600"
 ```
 
-config2(600/300/200)를 c1, c2, c3 순서로 만들면 c1(600)과 c3(200)은 실행되고, c2(300)는 600 + 300 > 810이라 `Insufficient oslab.knu/bandwidth`로 Pending이 됩니다.
-c1이 삭제되면 c2가 스케줄링됩니다. 확인:
-
-```bash
-kubectl get pods
-kubectl describe pod c2 | grep -A3 Events
-```
-
-이 자원을 등록한 노드에만 이 Pod들이 올라가므로 따로 nodeSelector를 줄 필요는 없습니다.
-등록을 지울 때:
-
-```bash
-kubectl patch node <worker> --subresource=status --type=json -p '[{"op":"remove","path":"/status/capacity/oslab.knu~1bandwidth"}]'
-```
+config2(600/300/200)를 c1, c2, c3 순서로 만들면 c1(600)과 c3(200)은 실행되고, c2(300)는 600 + 300 > 810이라 Pending이 됩니다.
+c1이 삭제되면 c2가 스케줄링됩니다.
 
 ## image_size 동작 확인
 
