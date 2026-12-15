@@ -37,8 +37,8 @@ pace.ko를 로드하면 이미 `cni0`에 붙어 있는 포트에도 vif가 만�
   ifname            r   호스트 쪽 인터페이스 이름 (예: veth1a2b3c4d)
   image_size        rw  컨테이너 이미지 크기 (bytes, kubelet이 기록)
   weight            rw  가중치 (기본 1)
-  min_credit        rw  최소 속도, MAX_CREDIT 대비 % (0 = 미설정)
-  max_credit        rw  최대 속도, MAX_CREDIT 대비 % (0 = 미설정)
+  min_credit        rw  최소 속도, MAX_CREDIT 대비 1/1000 (0 = 미설정)
+  max_credit        rw  최대 속도, MAX_CREDIT 대비 1/1000 (0 = 미설정)
   remaining_credit  r
   used_credit       rw
 ```
@@ -162,8 +162,8 @@ sudo python3 tools/pace/priority_mapper.py <c1 image_size>=300 <c2 image_size>=2
 ```
 
 - weight: 인자로 준 image_size의 크기 순위 (가장 큰 이미지가 가장 높음)
-- min: 요구 속도를 링크 용량(`MAX_CREDIT`) 대비 %로 바꾼 값. 요구 속도의 합이 링크 용량을 넘으면 비례해서 줄입니다.
-- 0.1초마다 vif의 rx_bytes가 `ACTIVE_BYTES` 이상 늘었을 때만 min을 적용하고, max는 100에서 다른 전송 중인 vif의 min 합을 뺀 값입니다.
+- min: 요구 속도를 링크 용량(`MAX_CREDIT`) 대비 1/1000 단위로 바꾼 값. 요구 속도의 합이 링크 용량을 넘으면 비례해서 줄입니다.
+- 0.1초마다 vif의 rx_bytes가 `ACTIVE_BYTES` 이상 늘었을 때만 min을 적용하고, max는 1000에서 다른 전송 중인 vif의 min 합을 뺀 값입니다.
 
 ## image_size 동작 확인
 

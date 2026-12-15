@@ -10,11 +10,11 @@ LINK = MAX_CREDIT * 8 / PERIOD_MS / 1000
 ACTIVE_BYTES = 12500
 targets = {int(size): int(rate) for size, rate in (arg.split("=") for arg in sys.argv[1:])}
 total = max(LINK, sum(targets.values()))
-mins = {size: int(rate * 100 / total) for size, rate in targets.items()}
+mins = {size: int(rate * 1000 / total) for size, rate in targets.items()}
 if total > LINK:
-    for size in sorted(targets, key=lambda size: targets[size] * 100 / total - mins[size], reverse=True)[:100 - sum(mins.values())]:
+    for size in sorted(targets, key=lambda size: targets[size] * 1000 / total - mins[size], reverse=True)[:1000 - sum(mins.values())]:
         mins[size] += 1
-print(f"LINK {LINK:.0f} Mbps", {size: (targets[size], mins[size], mins[size] * LINK / 100) for size in sorted(mins, reverse=True)}, flush=True)
+print(f"LINK {LINK:.0f} Mbps", {size: (targets[size], mins[size], mins[size] * LINK / 1000) for size in sorted(mins, reverse=True)}, flush=True)
 
 
 def read(path):
@@ -45,7 +45,7 @@ while True:
             min_rate = {vif: mins.get(size, 0) if vif in active else 0 for vif, size in sizes.items()}
             total = sum(min_rate.values())
             for vif, size in sizes.items():
-                max_rate = 100 - (total - min_rate[vif]) if total else 0
+                max_rate = 1000 - (total - min_rate[vif]) if total else 0
                 write(f"{ROOT}/{vif}/min_credit", min_rate[vif])
                 write(f"{ROOT}/{vif}/max_credit", max_rate)
                 write(f"{ROOT}/{vif}/weight", (ranks.index(size) + 1 if size in ranks else 1))

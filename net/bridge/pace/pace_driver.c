@@ -126,8 +126,8 @@ static void credit_accounting(struct timer_list *timer)
 					  (share_weight - 1), share_weight);
 		else
 			share = 0;
-		min_credit_calc = (MAX_CREDIT / 100) * temp_vif->min_credit;
-		max_credit_calc = (MAX_CREDIT / 100) * temp_vif->max_credit;
+		min_credit_calc = (MAX_CREDIT / 1000) * temp_vif->min_credit;
+		max_credit_calc = (MAX_CREDIT / 1000) * temp_vif->max_credit;
 		bound = false;
 		if (temp_vif->min_credit && share < min_credit_calc) {
 			share = min_credit_calc;
@@ -288,7 +288,7 @@ static ssize_t vif_write(struct file *file, const char __user *user_buffer,
 		return err;
 
 	if ((!strcmp(filename, "min_credit") || !strcmp(filename, "max_credit")) &&
-	    value > 100)
+	    value > 1000)
 		return -ERANGE;
 	if (strcmp(filename, "image_size") && value > UINT_MAX)
 		return -ERANGE;
