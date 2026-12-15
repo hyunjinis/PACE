@@ -168,7 +168,7 @@ spec:
 
 - weight: 지금 있는 vif들의 `image_size` 순위 (가장 큰 이미지가 가장 높음, `image_size`가 0인 vif는 1)
 - 목표 속도: `bandwidth`와, `latency`를 논문 Eq. 2로 바꾼 Rmin 중 큰 값
-- min: 목표 속도를 링크 용량(`MAX_RATE`) 대비 1/1000 단위로 바꾼 값. 지금 있는 vif들의 목표 속도 합이 링크 용량을 넘으면 비례해서 줄입니다.
+- min: 목표 속도를 링크 용량(`MAX_RATE`) 대비 1/1000 단위로 올림한 값. 지금 있는 vif들의 목표 속도 합이 링크 용량을 넘으면 비례해서 줄입니다.
 - 0.1초마다 vif의 rx_bytes가 `ACTIVE_BYTES` 이상 늘었을 때만 min을 적용하고, max는 1000에서 다른 전송 중인 vif의 min 합을 뺀 값입니다.
 
 ## image_size 동작 확인
