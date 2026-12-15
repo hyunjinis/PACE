@@ -2,7 +2,7 @@
 /*
  * PACE bridge hooks.
  *
- * The bridge only exposes three hook points; all PACE policy (credit
+ * The bridge only exposes three hook points; all PACE policy (rate
  * accounting, /proc/oslab interface) lives in the out-of-tree PACE Driver
  * (net/bridge/pace/pace.ko), which registers a struct br_pace_ops here.
  *
