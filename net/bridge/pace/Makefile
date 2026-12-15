@@ -1,8 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0
-#
-# PACE Driver (out-of-tree module).
-# Build bridge.ko from ../ first so that br_pace_register/unregister are
-# resolved from ../Module.symvers. See PACE.md at the repository root.
 
 ifneq ($(KERNELRELEASE),)
 

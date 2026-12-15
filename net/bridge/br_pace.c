@@ -1,17 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-/*
- * PACE bridge hooks.
- *
- * The bridge only exposes three hook points; all PACE policy (rate
- * accounting, /proc/oslab interface) lives in the out-of-tree PACE Driver
- * (net/bridge/pace/pace.ko), which registers a struct br_pace_ops here.
- *
- *  - port_add: called at the end of a successful br_add_if()  (RTNL held)
- *  - port_del: called at the start of del_nbp()                (RTNL held)
- *  - pay:      called from br_handle_frame() for every ingress
- *              frame of a port, i.e. traffic a container sends (RCU held)
- */
-
 #include <linux/netdevice.h>
 #include <linux/rtnetlink.h>
 #include <net/net_namespace.h>
@@ -36,10 +23,6 @@ void br_pace_port_del(struct net_bridge_port *p)
 		ops->port_del(p);
 }
 
-/*
- * Install @ops and replay port_add for the bridge ports that already exist
- * in init_net (container veths and cni0 live there).
- */
 int br_pace_register(const struct br_pace_ops *ops)
 {
 	struct net_device *dev;
@@ -68,11 +51,6 @@ int br_pace_register(const struct br_pace_ops *ops)
 }
 EXPORT_SYMBOL_GPL(br_pace_register);
 
-/*
- * Remove the hooks. Caller must hold RTNL, so no port can be added or
- * deleted until it has released its own per-port state. On return no CPU
- * is still inside ops->pay().
- */
 void br_pace_unregister(void)
 {
 	ASSERT_RTNL();
