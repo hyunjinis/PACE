@@ -47,11 +47,10 @@ while True:
         used = now
 
         if (sizes, targets, active) != last:
-            total = max(LINK, sum(targets.values()))
-            mins = {vif: math.ceil(rate * 1000 / total) for vif, rate in targets.items()}
+            mins = {vif: math.ceil(rate * 1000 / LINK) for vif, rate in targets.items()}
             if sum(mins.values()) > 1000:
-                mins = {vif: int(rate * 1000 / total) for vif, rate in targets.items()}
-                for vif in sorted(targets, key=lambda vif: targets[vif] * 1000 / total - mins[vif], reverse=True)[:1000 - sum(mins.values())]:
+                mins = {vif: int(rate * 1000 / LINK) for vif, rate in targets.items()}
+                for vif in sorted(targets, key=lambda vif: targets[vif] * 1000 / LINK - mins[vif], reverse=True)[:max(0, 1000 - sum(mins.values()))]:
                     mins[vif] += 1
             ranks = sorted(set(size for size in sizes.values() if size))
             min_rate = {vif: mins[vif] if vif in active else 0 for vif in sizes}

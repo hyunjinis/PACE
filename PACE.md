@@ -168,8 +168,36 @@ spec:
 
 - weight: 지금 있는 vif들의 `image_size` 순위 (가장 큰 이미지가 가장 높음, `image_size`가 0인 vif는 1)
 - 목표 속도: `bandwidth`와, `latency`를 논문 Eq. 2로 바꾼 Rmin 중 큰 값
-- min: 목표 속도를 링크 용량(`MAX_RATE`) 대비 1/1000 단위로 올림한 값. 지금 있는 vif들의 목표 속도 합이 링크 용량을 넘으면 비례해서 줄입니다.
+- min: 목표 속도를 링크 용량(`MAX_RATE`) 대비 1/1000 단위로 올림한 값. 목표 속도의 합이 링크 용량을 넘는 경우는 아래처럼 스케줄러가 막으므로 비례해서 줄이지 않습니다.
 - 0.1초마다 vif의 rx_bytes가 `ACTIVE_BYTES` 이상 늘었을 때만 min을 적용하고, max는 1000에서 다른 전송 중인 vif의 min 합을 뺀 값입니다.
+
+### 5. 요구 속도의 합이 링크 용량을 넘으면 Pending (pending 브랜치)
+
+main 브랜치는 요구 속도의 합이 링크 용량을 넘으면 min을 비례해서 줄여 모두 실행합니다.
+이 브랜치는 kube-scheduler가 Pod annotation `pace/bandwidth`, `pace/latency`로 목표 속도를 계산해, 노드의 링크 용량(노드 annotation `pace/bandwidth`)을 넘는 Pod를 Pending으로 둡니다.
+커널(bridge.ko, pace.ko)은 main과 같고, Priority Mapper는 비례 축소만 없앴습니다.
+kube-scheduler 플러그인(`PaceBandwidth`)과 설치 방법은 [PACE-k8s](https://github.com/hyunjinis/PACE-k8s)의 pending 브랜치 `PACE.md`에 있습니다.
+
+```bash
+kubectl annotate node <worker> pace/bandwidth=810M
+```
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: c1
+  annotations:
+    pace/bandwidth: "600M"
+spec:
+  containers:
+  - name: c1
+    image: <c1 image>
+```
+
+config2(600/300/200)를 c1, c2, c3 순서로 만들면 c1(600)과 c3(200)은 실행되고, c2(300)는 600 + 300 > 810이라 Pending이 됩니다.
+c1이 삭제되면 c2가 스케줄링됩니다.
+스케줄러와 kubelet이 같은 Pod annotation을 읽으므로, Pending이 아닌 Pod의 목표 속도만 `/proc/oslab`에 기록되고 Priority Mapper도 그 값만 계산합니다.
 
 ## image_size 동작 확인
 
